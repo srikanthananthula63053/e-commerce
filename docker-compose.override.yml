@@ -1,0 +1,46 @@
+# Automatically merged by `docker compose up` for local development: hot-reloaded
+# source via bind mounts, dev servers instead of the compiled/nginx runtime, and the
+# database/cache exposed on the host for tooling (Prisma Studio, redis-cli). Postgres
+# and Redis are mapped to non-default host ports to avoid clashing with any
+# already-running local Postgres/Redis. Run `docker compose -f docker-compose.yml up`
+# alone to get the production-like stack without this override.
+services:
+  postgres:
+    ports:
+      - '5434:5432'
+
+  redis:
+    ports:
+      - '6380:6379'
+
+  server:
+    build:
+      target: dev
+    command: ['sh', '-c', 'npx prisma migrate deploy --schema=prisma/schema.prisma && npm run dev']
+    environment:
+      NODE_ENV: development
+      CORS_ORIGIN: http://localhost:5173
+    volumes:
+      - ./server/src:/app/server/src
+      - ./server/prisma:/app/server/prisma
+      - ./packages/shared-types:/app/packages/shared-types
+    ports:
+      - '4000:4000'
+    healthcheck:
+      disable: true
+
+  client:
+    build:
+      target: dev
+    command: ['npm', 'run', 'dev', '--', '--host', '0.0.0.0']
+    environment:
+      VITE_API_URL: http://localhost:4000/api/v1
+    volumes:
+      - ./client/src:/app/client/src
+      - ./client/index.html:/app/client/index.html
+      - ./client/vite.config.ts:/app/client/vite.config.ts
+    ports:
+      - '5173:5173'
+    depends_on:
+      server:
+        condition: service_started

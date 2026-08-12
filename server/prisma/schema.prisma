@@ -1,0 +1,297 @@
+// Prisma schema for the PERN e-commerce app.
+// Product has two Postgres-native additions not expressible in this DSL, both added via
+// hand-written raw-SQL migrations:
+//   - CHECK (price >= 0) — see prisma/migrations/*_add_constraints_and_search.
+//     Prisma doesn't track CHECK constraints in its diffing, so it's safe from drift.
+//   - `search` (full-text search) — see prisma/migrations/*_add_product_search. A
+//     GENERATED ALWAYS AS ... STORED column was tried in Phase 3 and Prisma's migrate
+//     diff kept flagging it (and its GIN index) as drift, even declared `Unsupported`.
+//     This is a plain column instead, kept in sync by a BEFORE INSERT/UPDATE trigger —
+//     triggers carry no column-level default in Postgres's catalog, which is what the
+//     generated-column approach was tripping over. Declared `Unsupported` below purely
+//     so Prisma knows the column exists; its GIN index is NOT declared via `@@index`
+//     (that alone was still enough to cause drift in earlier testing) — verify with
+//     `prisma migrate dev --create-only` after any future migration touching Product.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  CUSTOMER
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         Role     @default(CUSTOMER)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  addresses           Address[]
+  cart                Cart?
+  wishlist            Wishlist[]
+  orders              Order[]
+  reviews             Review[]
+  refreshTokens       RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@index([email])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Address {
+  id         String   @id @default(uuid())
+  userId     String
+  line1      String
+  line2      String?
+  city       String
+  state      String
+  postalCode String
+  country    String
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orders Order[]
+
+  @@index([userId])
+}
+
+model Category {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  parentId  String?
+  createdAt DateTime @default(now())
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([parentId])
+}
+
+model Product {
+  id          String                   @id @default(uuid())
+  name        String
+  slug        String                   @unique
+  description String?
+  price       Decimal                  @db.Decimal(10, 2)
+  sku         String                   @unique
+  stock       Int                      @default(0)
+  categoryId  String
+  isActive    Boolean                  @default(true)
+  deletedAt   DateTime?
+  createdAt   DateTime                 @default(now())
+  updatedAt   DateTime                 @updatedAt
+  search      Unsupported("tsvector")? // trigger-maintained, see schema-level comment above
+
+  category   Category         @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  images     ProductImage[]
+  variants   ProductVariant[]
+  cartItems  CartItem[]
+  wishlisted Wishlist[]
+  orderItems OrderItem[]
+  reviews    Review[]
+
+  @@index([slug])
+  @@index([categoryId])
+  @@index([name])
+  @@index([search], type: Gin)
+  // Covers the default (unfiltered) product listing: active products, newest first.
+  @@index([isActive, createdAt(sort: Desc)])
+}
+
+model ProductImage {
+  id        String   @id @default(uuid())
+  productId String
+  url       String
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+}
+
+model ProductVariant {
+  id         String   @id @default(uuid())
+  productId  String
+  name       String // e.g. "Size", "Color"
+  value      String // e.g. "L", "Red"
+  stock      Int      @default(0)
+  priceDelta Decimal  @default(0) @db.Decimal(10, 2)
+  createdAt  DateTime @default(now())
+
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+
+  @@index([productId])
+}
+
+model Cart {
+  id         String   @id @default(uuid())
+  userId     String?  @unique
+  guestToken String?  @unique
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user  User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items CartItem[]
+}
+
+model CartItem {
+  id        String   @id @default(uuid())
+  cartId    String
+  productId String
+  variantId String?
+  quantity  Int      @default(1)
+  createdAt DateTime @default(now())
+
+  cart    Cart            @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  // NULL variantId values are NOT deduplicated by Postgres unique constraints (each NULL is
+  // distinct), so this only prevents duplicates when a variant IS selected. The no-variant
+  // case (variantId null) is deduplicated at the application level — see cart.repository.ts.
+  @@unique([cartId, productId, variantId])
+}
+
+model Wishlist {
+  id        String   @id @default(uuid())
+  userId    String
+  productId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId])
+}
+
+model Order {
+  id                 String      @id @default(uuid())
+  userId             String
+  status             OrderStatus @default(PENDING)
+  total              Decimal     @db.Decimal(10, 2)
+  shippingAddressId  String?
+  // Snapshot of the shipping address at order-creation time — same principle as
+  // OrderItem's productName/unitPrice snapshots: order history must survive the
+  // customer later editing or deleting the Address row it was placed against.
+  shippingLine1      String?
+  shippingLine2      String?
+  shippingCity       String?
+  shippingState      String?
+  shippingPostalCode String?
+  shippingCountry    String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  user            User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  shippingAddress Address?    @relation(fields: [shippingAddressId], references: [id], onDelete: SetNull)
+  items           OrderItem[]
+  payment         Payment?
+
+  @@index([userId, status])
+}
+
+model OrderItem {
+  id           String  @id @default(uuid())
+  orderId      String
+  productId    String?
+  productName  String // snapshot at purchase time
+  variantId    String?
+  variantName  String? // snapshot at purchase time, e.g. "Storage"
+  variantValue String? // snapshot at purchase time, e.g. "256GB"
+  unitPrice    Decimal @db.Decimal(10, 2) // snapshot at purchase time (includes variant priceDelta)
+  quantity     Int
+
+  order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+}
+
+model Payment {
+  id          String        @id @default(uuid())
+  orderId     String        @unique
+  provider    String // e.g. "stripe"
+  providerRef String // e.g. Stripe PaymentIntent id
+  status      PaymentStatus @default(PENDING)
+  amount      Decimal       @db.Decimal(10, 2)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerRef])
+}
+
+model Review {
+  id        String   @id @default(uuid())
+  productId String
+  userId    String
+  rating    Int
+  comment   String?
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, userId])
+}

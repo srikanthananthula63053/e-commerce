@@ -1,0 +1,14 @@
+node_modules
+dist
+build
+coverage
+package-lock.json
+
+# Generated code
+server/src/generated
+
+# Vendored Prisma docs for AI assistants (not our content to reformat)
+server/.agents
+server/.claude
+server/.windsurf
+server/skills-lock.json
