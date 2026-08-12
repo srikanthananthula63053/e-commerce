@@ -18,7 +18,7 @@
   "dependencies": {
     "express": "^4.21.1",
     "dotenv": "^16.4.5",
-    "zod": "^3.23.8",
+    "zod": "^4.4.3",
     "@prisma/client": "^7.9.1",
     "@prisma/adapter-pg": "^7.9.1",
     "pg": "^8.13.1",
